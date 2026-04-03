@@ -1,0 +1,75 @@
+/*
+ * ESP32 Hall-Effect Tachometer
+ * Developed for the SAE INDIA E-Baja Endurance Event (Raptor 8.0)
+ * * Description: 
+ * Calculates Motor RPM and Wheel RPM using a Hall-effect sensor.
+ * Accounts for the number of magnets, transmission gear reduction, 
+ * and applies a slip correction factor for real-world telemetry accuracy.
+ */
+
+// --- Configuration Constants ---
+const int HALL_PIN = 32;                         // GPIO pin connected to Hall sensor
+const int MAGNETS_PER_REV = 2;                   // Number of magnets on the rotor
+const float GEAR_RATIO = 9.0;                    // Transmission gear reduction (9:1)
+const float SLIP_FACTOR = 0.80;                  // 20% slip correction (1.0 - 0.20)
+const unsigned long MEASUREMENT_INTERVAL = 1000; // Time between calculations in ms
+
+// --- Global Variables ---
+// Marked volatile as it is modified inside the Interrupt Service Routine
+volatile unsigned long pulseCount = 0;           
+unsigned long lastTime = 0;
+
+// Interrupt Service Routine (ISR) - Kept ultra-lightweight for speed
+void IRAM_ATTR countPulse() {
+  pulseCount++;
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  // Configure the sensor pin with an internal pull-up resistor
+  pinMode(HALL_PIN, INPUT_PULLUP);
+  
+  // Attach interrupt to trigger on the falling edge of the sensor signal
+  attachInterrupt(digitalPinToInterrupt(HALL_PIN), countPulse, FALLING);
+
+  Serial.println("--- ESP32 Tachometer Initialized ---");
+  Serial.printf("Config: %d Magnets, %.1f:1 Gear Ratio, %.0f%% Slip Correction\n", 
+                MAGNETS_PER_REV, GEAR_RATIO, (1.0 - SLIP_FACTOR) * 100);
+}
+
+void loop() {
+  unsigned long currentTime = millis();
+
+  // Execute calculation every MEASUREMENT_INTERVAL (e.g., 1000ms)
+  if (currentTime - lastTime >= MEASUREMENT_INTERVAL) {
+    
+    // 1. Safely read and reset the pulse count
+    // Disabling interrupts briefly prevents data corruption if a pulse triggers right now
+    noInterrupts();
+    unsigned long currentPulses = pulseCount;
+    pulseCount = 0;
+    interrupts();
+
+    // 2. Calculate Motor RPM
+    // (pulses / magnets) * (60000ms / intervalMs)
+    float motorRPM = ((float)currentPulses / MAGNETS_PER_REV) * (60000.0 / MEASUREMENT_INTERVAL);
+
+    // 3. Calculate Wheel RPM (apply gear ratio)
+    float wheelRPM = motorRPM / GEAR_RATIO;
+
+    // 4. Apply Slip Correction
+    float correctedMotorRPM = motorRPM * SLIP_FACTOR;
+    float correctedWheelRPM = wheelRPM * SLIP_FACTOR;
+
+    // 5. Output Telemetry via Serial Monitor
+    Serial.print("Pulses: ");               Serial.print(currentPulses);
+    Serial.print(" | Motor RPM: ");         Serial.print(motorRPM, 1);
+    Serial.print(" | Wheel RPM: ");         Serial.print(wheelRPM, 1);
+    Serial.print(" | Corr. Motor RPM: ");   Serial.print(correctedMotorRPM, 1);
+    Serial.print(" | Corr. Wheel RPM: ");   Serial.println(correctedWheelRPM, 1);
+
+    // Advance the timer accurately to prevent drift over long runs
+    lastTime += MEASUREMENT_INTERVAL;
+  }
+}
